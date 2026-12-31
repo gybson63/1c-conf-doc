@@ -12,6 +12,19 @@ from pathlib import Path
 from onec_conf_doc.models.metadata import Attribute, ConfigurationInfo, MetadataObject
 from onec_conf_doc.rag.embed_policy import EMBED_EXCLUDED_OBJECT_TYPES
 
+
+class MetadataDatabaseError(Exception):
+    """SQLite metadata database cannot be opened or initialized."""
+
+    def __init__(self, db_path: Path, cause: BaseException) -> None:
+        self.db_path = db_path
+        super().__init__(
+            f"Не удалось открыть файл базы данных {db_path}: {cause}. "
+            "Файл может быть повреждён. Восстановите metadata.db из резервной копии "
+            "или удалите его и выполните conf-doc index."
+        )
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS configurations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -280,9 +293,12 @@ class SQLiteIndexer:
             conn.close()
 
     def init_schema(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA)
-            self._migrate(conn)
+        try:
+            with self.connect() as conn:
+                conn.executescript(SCHEMA)
+                self._migrate(conn)
+        except sqlite3.Error as exc:
+            raise MetadataDatabaseError(self.db_path, exc) from exc
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
         for sql in MIGRATIONS:

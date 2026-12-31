@@ -75,6 +75,7 @@ from onec_conf_doc.metadata.object_fields import (
 from onec_conf_doc.metadata.odata import build_odata_fields_payload
 from onec_conf_doc.parser.form_parser import FormIndex, FormParseError
 from onec_conf_doc.rag.embeddings import create_embedding_provider
+from onec_conf_doc.rag.embeddings.base import EmbeddingUnavailableError
 from onec_conf_doc.rag.faiss_index import FaissIndex
 from onec_conf_doc.rag.pipeline import Pipeline
 from onec_conf_doc.storage.sqlite import StoredConfiguration
@@ -976,12 +977,15 @@ def create_router() -> APIRouter:
     @router.post("/search")
     def search(body: SearchRequest, request: Request) -> list[dict[str, Any]]:
         pipeline, cfg = resolve_pipeline(request, body.configuration)
-        results = pipeline.search(
-            body.query,
-            top_k=body.top_k,
-            configuration=cfg,
-            object_type=body.object_type,
-        )
+        try:
+            results = pipeline.search(
+                body.query,
+                top_k=body.top_k,
+                configuration=cfg,
+                object_type=body.object_type,
+            )
+        except EmbeddingUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         if not body.full:
             for hit in results:
                 text = str(hit.get("text", ""))
@@ -1282,7 +1286,10 @@ def create_router() -> APIRouter:
                 status_code=503,
                 detail="LLM provider is disabled. Set llm.provider in config.yaml.",
             )
-        return pipeline.query_rag(body.question, top_k=body.top_k, configuration=cfg)
+        try:
+            return pipeline.query_rag(body.question, top_k=body.top_k, configuration=cfg)
+        except EmbeddingUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @router.get("/settings/embeddings")
     def get_embeddings_settings(
