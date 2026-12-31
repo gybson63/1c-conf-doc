@@ -7,9 +7,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import Response
 
 from onec_conf_doc import __version__
 from onec_conf_doc.api.embeddings_settings import (
@@ -74,16 +76,30 @@ from onec_conf_doc.metadata.object_fields import (
 )
 from onec_conf_doc.metadata.odata import build_odata_fields_payload
 from onec_conf_doc.parser.form_parser import FormIndex, FormParseError
+from onec_conf_doc.parser.type_registry import (
+    ObjectTypeFilterError,
+    blank_to_none,
+    resolve_object_type,
+    resolve_optional_object_type,
+)
 from onec_conf_doc.rag.embeddings import create_embedding_provider
 from onec_conf_doc.rag.embeddings.base import EmbeddingUnavailableError
 from onec_conf_doc.rag.faiss_index import FaissIndex
-from onec_conf_doc.rag.pipeline import Pipeline
+from onec_conf_doc.rag.pipeline import (
+    MetadataObjectNotFoundError,
+    Pipeline,
+    VectorsMissingError,
+)
 from onec_conf_doc.storage.sqlite import StoredConfiguration
 
 logger = logging.getLogger("onec_conf_doc")
 
 
-class ReindexRequest(BaseModel):
+class _ForbidExtraModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReindexRequest(_ForbidExtraModel):
     source: str | None = None
     expected_configuration: str | None = None
     skip_embeddings: bool = False
@@ -92,7 +108,7 @@ class ReindexRequest(BaseModel):
     embeddings: EmbeddingsSettingsUpdate | None = None
 
 
-class IndexRequest(BaseModel):
+class IndexRequest(_ForbidExtraModel):
     source: str = Field(..., min_length=1)
     expected_configuration: str | None = None
     skip_embeddings: bool = False
@@ -100,12 +116,12 @@ class IndexRequest(BaseModel):
     embeddings: EmbeddingsSettingsUpdate | None = None
 
 
-class DetectExportRequest(BaseModel):
+class DetectExportRequest(_ForbidExtraModel):
     source: str = Field(..., min_length=1)
     expected_configuration: str | None = None
 
 
-class SearchRequest(BaseModel):
+class SearchRequest(_ForbidExtraModel):
     query: str
     top_k: int = Field(default=5, ge=1, le=50)
     full: bool = False
@@ -114,30 +130,50 @@ class SearchRequest(BaseModel):
     configuration: str | None = None
 
 
-class QueryRequest(BaseModel):
+class QueryRequest(_ForbidExtraModel):
     question: str
     top_k: int = Field(default=5, ge=1, le=20)
     configuration: str | None = None
 
 
-class RegisterConfigurationRequest(BaseModel):
+class RegisterConfigurationRequest(_ForbidExtraModel):
     name: str = Field(..., min_length=1)
 
 
-class ImportPathRequest(BaseModel):
+class ImportPathRequest(_ForbidExtraModel):
     source: str = Field(..., min_length=1)
     mirror: bool = False
 
 
-class SlotIndexRequest(BaseModel):
+class SlotIndexRequest(_ForbidExtraModel):
     skip_embeddings: bool = False
     force: bool = False
     embeddings: EmbeddingsSettingsUpdate | None = None
 
 
-class SlotEmbedRequest(BaseModel):
+class SlotEmbedRequest(_ForbidExtraModel):
     force: bool = False
     embeddings: EmbeddingsSettingsUpdate | None = None
+
+
+class ForbidExtraQueryRoute(APIRoute):
+    """Reject undeclared query parameters with HTTP 400."""
+
+    def get_route_handler(self):  # type: ignore[no-untyped-def]
+        original = super().get_route_handler()
+        allowed = {param.alias or param.name for param in self.dependant.query_params}
+
+        async def handler(request: Request) -> Response:
+            extra = [key for key in request.query_params if key not in allowed]
+            if extra:
+                names = ", ".join(extra)
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": f"Unknown query parameter: {names}"},
+                )
+            return cast(Response, await original(request))
+
+        return handler
 
 
 def _configuration_slot_path(config: AppConfig, name: str) -> str:
@@ -217,6 +253,43 @@ def _object_not_found(configuration_name: str, object_type: str, name: str) -> H
     return HTTPException(
         status_code=404,
         detail=f"Object not found: {configuration_name} / {object_type}.{name}",
+    )
+
+
+def _canonical_object_type(object_type: str) -> str:
+    try:
+        return resolve_object_type(object_type)
+    except ObjectTypeFilterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _optional_object_type(object_type: str | None) -> str | None:
+    try:
+        return resolve_optional_object_type(object_type)
+    except ObjectTypeFilterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def canonicalize_path_object_type(request: Request) -> None:
+    """Validate and canonicalize `{object_type}` path parameters."""
+    params = request.scope.get("path_params")
+    if not isinstance(params, dict) or "object_type" not in params:
+        return
+    params["object_type"] = _canonical_object_type(str(params["object_type"]))
+
+
+def _list_json_response(
+    payload: list[Any],
+    *,
+    limit: int,
+    truncated: bool,
+) -> JSONResponse:
+    return JSONResponse(
+        content=payload,
+        headers={
+            "X-Result-Limit": str(limit),
+            "X-Result-Truncated": "true" if truncated else "false",
+        },
     )
 
 
@@ -309,7 +382,10 @@ def _maybe_save_index_embeddings(
 
 
 def create_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(
+        route_class=ForbidExtraQueryRoute,
+        dependencies=[Depends(canonicalize_path_object_type)],
+    )
 
     def get_pipeline(request: Request) -> Pipeline:
         return cast(Pipeline, request.app.state.pipeline)
@@ -920,19 +996,38 @@ def create_router() -> APIRouter:
     @router.get("/objects")
     def list_objects(
         request: Request,
-        object_type: str | None = Query(default=None),
-        q: str | None = Query(default=None),
+        object_type: str | None = Query(
+            default=None,
+            description=(
+                "Metadata type filter (Catalog, Document, …). "
+                "Comparison is case-insensitive. Unknown or unsupported types return HTTP 400."
+            ),
+        ),
+        q: str | None = Query(
+            default=None,
+            description="Substring of object name, synonym, or comment. Empty values are ignored.",
+        ),
         configuration: str | None = Query(default=None),
-        limit: int = Query(default=50, ge=1, le=500),
-    ) -> list[dict[str, Any]]:
+        limit: int = Query(
+            default=50,
+            ge=1,
+            le=500,
+            description=(
+                "Maximum objects to return (default 50, max 500). "
+                "The JSON body is a list; see X-Result-Limit and X-Result-Truncated."
+            ),
+        ),
+    ) -> JSONResponse:
         pipeline, cfg = resolve_pipeline(request, configuration)
         objects = pipeline.indexer.list_objects(
             config_id=cfg.id,
-            object_type=object_type,
-            query=q,
-            limit=limit,
+            object_type=_optional_object_type(object_type),
+            query=blank_to_none(q),
+            limit=limit + 1,
         )
-        return [
+        truncated = len(objects) > limit
+        objects = objects[:limit]
+        payload = [
             {
                 "id": obj.id,
                 "configuration_name": cfg.name,
@@ -944,6 +1039,7 @@ def create_router() -> APIRouter:
             }
             for obj in objects
         ]
+        return _list_json_response(payload, limit=limit, truncated=truncated)
 
     @router.get("/roles/by-object")
     def search_roles_by_object_route(
@@ -963,16 +1059,32 @@ def create_router() -> APIRouter:
             description="Тип метаданных секции прав (Catalog, Document, …)",
         ),
         configuration: str | None = Query(default=None),
-        limit: int = Query(default=100, ge=1, le=500),
-    ) -> list[dict[str, Any]]:
+        limit: int = Query(
+            default=100,
+            ge=1,
+            le=500,
+            description=(
+                "Maximum roles to return (default 100, max 500). "
+                "The JSON body is a list; see X-Result-Limit and X-Result-Truncated."
+            ),
+        ),
+    ) -> JSONResponse:
         pipeline, cfg = resolve_pipeline(request, configuration)
-        return pipeline.search_roles_by_object(
-            object_name,
-            configuration=cfg,
-            rights=rights,
-            metadata_type=metadata_type,
-            limit=limit,
-        )
+        try:
+            hits = pipeline.search_roles_by_object(
+                object_name,
+                configuration=cfg,
+                rights=rights,
+                metadata_type=metadata_type,
+                limit=limit + 1,
+            )
+        except ObjectTypeFilterError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except MetadataObjectNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        truncated = len(hits) > limit
+        payload = hits[:limit]
+        return _list_json_response(payload, limit=limit, truncated=truncated)
 
     @router.post("/search")
     def search(body: SearchRequest, request: Request) -> list[dict[str, Any]]:
@@ -984,7 +1096,11 @@ def create_router() -> APIRouter:
                 configuration=cfg,
                 object_type=body.object_type,
             )
+        except ObjectTypeFilterError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except EmbeddingUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VectorsMissingError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if not body.full:
             for hit in results:
@@ -1128,10 +1244,10 @@ def create_router() -> APIRouter:
         return {
             "form_name": form_name,
             "elements": index.list_elements(
-                kind=kind,
+                kind=blank_to_none(kind),
                 visible=visible,
-                q=q,
-                parent=parent,
+                q=blank_to_none(q),
+                parent=blank_to_none(parent),
             ),
         }
 
@@ -1289,6 +1405,8 @@ def create_router() -> APIRouter:
         try:
             return pipeline.query_rag(body.question, top_k=body.top_k, configuration=cfg)
         except EmbeddingUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VectorsMissingError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @router.get("/settings/embeddings")

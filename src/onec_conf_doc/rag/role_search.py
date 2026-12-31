@@ -84,7 +84,7 @@ def parse_rights_hits_from_text(
 
         if current_type is None:
             continue
-        if metadata_type_filter and current_type != metadata_type_filter:
+        if metadata_type_filter and current_type.casefold() != metadata_type_filter.casefold():
             continue
 
         row_match = _TABLE_ROW_RE.match(line)
@@ -98,7 +98,7 @@ def parse_rights_hits_from_text(
         object_name = _unescape_md_cell(obj_cell)
         if object_name.casefold() != query_short.casefold():
             continue
-        if query_type and query_type != current_type:
+        if query_type and query_type.casefold() != current_type.casefold():
             continue
 
         granted = _split_granted_rights(rights_cell)

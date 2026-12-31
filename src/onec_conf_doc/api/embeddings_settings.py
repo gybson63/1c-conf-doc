@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from onec_conf_doc.config import AppConfig, EmbeddingsConfig, save_config
 
@@ -18,6 +18,8 @@ class EmbeddingsSettingsError(ValueError):
 
 
 class EmbeddingsSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     provider: Literal["openai", "ollama", "sentence_transformers"]
     model: str = Field(..., min_length=1)
     batch_size: int = Field(default=32, ge=1, le=256)

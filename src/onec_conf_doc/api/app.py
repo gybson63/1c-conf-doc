@@ -9,6 +9,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -78,6 +80,24 @@ def create_app(config: AppConfig, config_path: Path | None = None) -> FastAPI:
                     content={"detail": "Запрос с постороннего Origin отклонён"},
                 )
         return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    async def reject_unknown_body_fields(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> Response:
+        extra = [
+            str(error["loc"][-1])
+            for error in exc.errors()
+            if error.get("type") == "extra_forbidden" and error.get("loc")
+        ]
+        if extra:
+            names = ", ".join(extra)
+            return JSONResponse(
+                status_code=400,
+                content={"detail": f"Unknown parameter: {names}"},
+            )
+        return await request_validation_exception_handler(request, exc)
 
     static_dir = _static_dir()
     app.mount("/static", StaticFiles(directory=static_dir), name="static")

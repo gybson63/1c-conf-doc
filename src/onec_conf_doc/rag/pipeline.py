@@ -18,6 +18,11 @@ from onec_conf_doc.export_detect import detect_export_configuration, validate_ex
 from onec_conf_doc.export_slot import slot_has_export, validate_slot_name
 from onec_conf_doc.markdown.generator import write_markdown
 from onec_conf_doc.parser.scanner import scan_export
+from onec_conf_doc.parser.type_registry import (
+    blank_to_none,
+    resolve_object_type,
+    resolve_optional_object_type,
+)
 from onec_conf_doc.parser.xml_parser import parse_metadata_file
 from onec_conf_doc.progress import iter_progress, use_progress
 from onec_conf_doc.rag.chunker import chunk_file
@@ -30,7 +35,7 @@ from onec_conf_doc.rag.embeddings.base import (
 )
 from onec_conf_doc.rag.faiss_index import FaissIndex, SearchResult
 from onec_conf_doc.rag.llm import LLMProvider, create_llm_provider
-from onec_conf_doc.rag.role_search import search_roles_by_object
+from onec_conf_doc.rag.role_search import search_roles_by_object, split_metadata_object_name
 from onec_conf_doc.rag.search_ranking import (
     apply_name_match_boost,
     hit_score,
@@ -41,6 +46,27 @@ from onec_conf_doc.rag.search_ranking import (
 from onec_conf_doc.storage.sqlite import SQLiteIndexer, StoredConfiguration
 
 logger = logging.getLogger("onec_conf_doc")
+
+VECTORS_MISSING_MESSAGE = (
+    "Search vectors are missing. Run conf-doc index without --skip-embeddings "
+    "or conf-doc embed to build the FAISS index."
+)
+
+
+class VectorsMissingError(RuntimeError):
+    """Semantic search cannot run because the FAISS index has no vectors."""
+
+    def __init__(self) -> None:
+        super().__init__(VECTORS_MISSING_MESSAGE)
+
+
+class MetadataObjectNotFoundError(LookupError):
+    """Requested metadata object is not in the indexed configuration."""
+
+    def __init__(self, configuration_name: str, object_name: str) -> None:
+        self.configuration_name = configuration_name
+        self.object_name = object_name
+        super().__init__(f"Object not found: {configuration_name} / {object_name}")
 
 
 @dataclass
@@ -650,14 +676,41 @@ class Pipeline:
         limit: int = 100,
     ) -> list[dict[str, object]]:
         cfg = configuration or self.active_configuration
+        requested_name = object_name.strip()
+        prefix, short_name = split_metadata_object_name(requested_name)
+        canonical_prefix = resolve_object_type(prefix) if prefix else None
+        canonical_metadata_type = resolve_optional_object_type(metadata_type)
+        if not self._metadata_object_exists(
+            cfg.id,
+            short_name,
+            object_type=canonical_prefix,
+        ):
+            raise MetadataObjectNotFoundError(cfg.name, requested_name)
         role_chunks = self.indexer.get_role_chunks_for_search(cfg.id)
         return search_roles_by_object(
             role_chunks,
-            object_name=object_name,
-            rights=rights,
-            metadata_type=metadata_type,
+            object_name=requested_name,
+            rights=blank_to_none(rights),
+            metadata_type=canonical_metadata_type,
             limit=limit,
         )
+
+    def _metadata_object_exists(
+        self,
+        config_id: int,
+        name: str,
+        *,
+        object_type: str | None,
+    ) -> bool:
+        wanted = name.strip().casefold()
+        if not wanted:
+            return False
+        for row in self.indexer.find_objects_by_exact_name(config_id, name):
+            if str(row["name"]).casefold() != wanted:
+                continue
+            if object_type is None or object_type_matches(row.get("object_type", ""), object_type):
+                return True
+        return False
 
     def search(
         self,
@@ -668,7 +721,7 @@ class Pipeline:
         object_type: str | None = None,
     ) -> list[dict[str, object]]:
         cfg = configuration or self.active_configuration
-        requested_type = object_type.strip() if object_type else ""
+        requested_type = resolve_optional_object_type(object_type) or ""
         try:
             return self._semantic_search(
                 query,
@@ -678,6 +731,11 @@ class Pipeline:
             )
         except EmbeddingUnavailableError as exc:
             logger.warning("Embedding search unavailable: %s", exc)
+            hits = self._lexical_only_hits(query, cfg.id, requested_type, top_k=top_k)
+            if hits:
+                return hits
+            raise
+        except VectorsMissingError:
             hits = self._lexical_only_hits(query, cfg.id, requested_type, top_k=top_k)
             if hits:
                 return hits
@@ -710,6 +768,8 @@ class Pipeline:
         faiss_idx.load()
         fetch_k = max(top_k * 8, top_k)
         ntotal = faiss_idx.ntotal
+        if ntotal == 0:
+            raise VectorsMissingError()
 
         while True:
             results = faiss_idx.search(provider, query, top_k=fetch_k)
