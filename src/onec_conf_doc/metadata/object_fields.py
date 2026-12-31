@@ -18,24 +18,32 @@ _KIND_MAP: dict[str, FieldKind] = {
 }
 
 
+class FormNamesUnavailable(Exception):
+    """Object metadata XML is missing or unreadable, so form names cannot be listed."""
+
+
 def parse_form_names_from_source_xml(source_xml: str) -> list[dict[str, str]]:
-    """Read form name list from object metadata XML (not Form.xml)."""
+    """Read form name list from object metadata XML (not Form.xml).
+
+    Raises:
+        FormNamesUnavailable: source XML is missing or cannot be parsed.
+    """
     if not source_xml.strip():
-        return []
+        raise FormNamesUnavailable(source_xml)
     path = Path(source_xml)
     if not path.is_file():
-        return []
+        raise FormNamesUnavailable(source_xml)
     try:
         tree = etree.parse(str(path))
         root = tree.getroot()
         found = _find_object_element(root)
         if found is None:
-            return []
+            raise FormNamesUnavailable(source_xml)
         _, obj_elem = found
         child_objects = obj_elem.find("md:ChildObjects", NS)
         return [{"name": form.name} for form in _parse_forms(child_objects)]
-    except (OSError, etree.XMLSyntaxError):
-        return []
+    except (OSError, etree.XMLSyntaxError) as exc:
+        raise FormNamesUnavailable(source_xml) from exc
 
 
 def name_list_from_fields(fields: dict[str, Any]) -> dict[str, list[dict[str, str]]]:

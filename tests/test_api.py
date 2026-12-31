@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from onec_conf_doc.api.app import create_app
 from onec_conf_doc.config import AppConfig
+from onec_conf_doc.metadata.forms import BOUND_EXPORT_REQUIRED
 
 FIXTURES = Path(__file__).parent / "fixtures" / "export_minimal"
 CONFIG = "ТестоваяКонфигурация"
@@ -432,10 +433,24 @@ def test_api_form_export_missing_returns_409(tmp_path) -> None:
         "/objects/Catalog/Номенклатура/forms",
         params={"configuration": CONFIG},
     )
-    assert listed.status_code == 200
+    assert listed.status_code == 409
+    assert listed.json()["detail"] == BOUND_EXPORT_REQUIRED
+    assert listed.json().get("forms") != []
+
+    card = client.get(
+        "/objects/Catalog/Номенклатура",
+        params={"configuration": CONFIG},
+    )
+    assert card.status_code == 200
+    card_body = card.json()
+    assert card_body["attributes_count"] >= 1
+    assert any(a["name"] == "Артикул" for a in card_body["attributes"])
+    assert "forms" not in card_body
+    assert card_body["forms_unavailable"] is True
 
     overview = client.get(
         "/objects/Catalog/Номенклатура/forms/ФормаЭлемента",
         params={"configuration": CONFIG},
     )
     assert overview.status_code == 409
+    assert overview.json()["detail"] == BOUND_EXPORT_REQUIRED

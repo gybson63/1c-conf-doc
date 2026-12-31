@@ -833,6 +833,24 @@ class SQLiteIndexer:
             ).fetchall()
         return [(int(r["id"]), str(r["text"]), str(r["content_hash"])) for r in rows]
 
+    def count_chunks_missing_vectors(self, config_id: int) -> int:
+        """Count embeddable chunks whose vector_id is NULL (Roles excluded)."""
+        excluded = sorted(EMBED_EXCLUDED_OBJECT_TYPES)
+        placeholders = ", ".join("?" for _ in excluded)
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT count(*)
+                FROM chunks c
+                JOIN metadata_objects o ON o.id = c.object_id
+                WHERE o.config_id = ?
+                  AND o.object_type NOT IN ({placeholders})
+                  AND c.vector_id IS NULL
+                """,
+                (config_id, *excluded),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
     def get_role_chunks_for_search(self, config_id: int) -> list[dict[str, str]]:
         with self.connect() as conn:
             rows = conn.execute(

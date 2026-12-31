@@ -111,6 +111,22 @@ class FaissIndex:
         model = data.get("model")
         return str(model) if model else None
 
+    @staticmethod
+    def read_mapped_chunk_ids(vectors_dir: Path) -> set[int] | None:
+        """Return chunk ids from chunk_map.json, or None if the map cannot be read."""
+        map_path = vectors_dir / "chunk_map.json"
+        if not map_path.exists():
+            return None
+        try:
+            with map_path.open(encoding="utf-8") as fh:
+                data = json.load(fh)
+            mapping = data.get("vector_to_chunk", {})
+            if not isinstance(mapping, dict):
+                return None
+            return {int(chunk_id) for chunk_id in mapping.values()}
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return None
+
     @property
     def stored_model(self) -> str | None:
         return self._stored_model
