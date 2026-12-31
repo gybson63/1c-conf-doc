@@ -30,6 +30,7 @@ from onec_conf_doc.rag.role_search import search_roles_by_object
 from onec_conf_doc.rag.search_ranking import (
     apply_name_match_boost,
     hit_score,
+    object_type_matches,
     object_type_rank,
     query_match_strength,
 )
@@ -660,18 +661,41 @@ class Pipeline:
         *,
         top_k: int = 5,
         configuration: StoredConfiguration | None = None,
+        object_type: str | None = None,
     ) -> list[dict[str, object]]:
         cfg = configuration or self.active_configuration
         faiss_idx = self.faiss_index_for(cfg.name)
         faiss_idx.load()
+        requested_type = object_type.strip() if object_type else ""
         fetch_k = max(top_k * 8, top_k)
-        results = faiss_idx.search(self.embedding_provider_for(cfg.name), query, top_k=fetch_k)
-        hits = [self._result_to_dict(r) for r in results]
-        hits = [h for h in hits if h.get("name")]
-        lexical = self._lexical_name_hits(query, cfg.id)
-        hits = apply_name_match_boost(hits, query, lexical)
-        deduped = self._dedupe_hits(hits, top_k=top_k * 3)
-        return self._rank_hits(deduped, top_k=top_k)
+        ntotal = faiss_idx.ntotal
+        provider = self.embedding_provider_for(cfg.name)
+
+        while True:
+            results = faiss_idx.search(provider, query, top_k=fetch_k)
+            hits = [self._result_to_dict(r) for r in results]
+            hits = [h for h in hits if h.get("name")]
+            lexical = self._lexical_name_hits(query, cfg.id)
+            if requested_type:
+                hits = [
+                    h for h in hits if object_type_matches(h.get("object_type", ""), requested_type)
+                ]
+                lexical = [
+                    h
+                    for h in lexical
+                    if object_type_matches(h.get("object_type", ""), requested_type)
+                ]
+            hits = apply_name_match_boost(hits, query, lexical)
+            if not requested_type:
+                deduped = self._dedupe_hits(hits, top_k=top_k * 3)
+                return self._rank_hits(deduped, top_k=top_k)
+
+            unique_objects = {(h.get("object_type"), h.get("name")) for h in hits}
+            exhausted = ntotal == 0 or fetch_k >= ntotal
+            if len(unique_objects) >= top_k or exhausted:
+                deduped = self._dedupe_hits(hits, top_k=max(len(hits), top_k))
+                return self._rank_hits(deduped, top_k=top_k)
+            fetch_k = min(ntotal, max(fetch_k * 2, fetch_k + 1))
 
     def _lexical_name_hits(self, query: str, config_id: int) -> list[dict[str, object]]:
         objects = self.indexer.find_objects_by_exact_name(config_id, query)

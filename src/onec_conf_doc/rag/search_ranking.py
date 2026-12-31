@@ -30,6 +30,11 @@ def object_type_rank(object_type: str) -> int:
     return OBJECT_TYPE_PRIORITY.get(object_type, 50)
 
 
+def object_type_matches(hit_type: object, requested: str) -> bool:
+    """True when stored metadata type equals the request filter, ignoring case."""
+    return str(hit_type).casefold() == requested.casefold()
+
+
 def hit_score(hit: dict[str, object], default: float = 0.0) -> float:
     value = hit.get("score", default)
     if isinstance(value, int | float):
