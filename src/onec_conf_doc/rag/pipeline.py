@@ -70,21 +70,17 @@ class Pipeline:
         self._embedding_providers: dict[str, EmbeddingProvider] = {}
         self._faiss: FaissIndex | None = None
         self._llm: LLMProvider | None = None
-        self._active_config: StoredConfiguration | None = None
 
-    def resolve_active_configuration(self) -> StoredConfiguration:
-        if self._active_config is not None:
-            return self._active_config
-        if self.config.configuration:
-            cfg = self.indexer.resolve_configuration(self.config.configuration)
+    def resolve_active_configuration(self, configuration: str | None = None) -> StoredConfiguration:
+        """Resolve a request override, the configured default, or the only indexed entry."""
+        name = configuration or self.config.configuration
+        if name:
+            cfg = self.indexer.resolve_configuration(name)
             if cfg is None:
                 from onec_conf_doc.config_names import configuration_not_found_message
 
                 candidates = [c.name for c in self.indexer.list_configurations()]
-                raise ValueError(
-                    configuration_not_found_message(self.config.configuration, candidates)
-                )
-            self._active_config = cfg
+                raise ValueError(configuration_not_found_message(name, candidates))
             return cfg
         configs = self.indexer.list_configurations()
         if not configs:
@@ -93,11 +89,11 @@ class Pipeline:
         if len(configs) > 1:
             names = ", ".join(c.name for c in configs)
             msg = (
-                f"Multiple configurations in database ({names}). Set configuration: in config.yaml"
+                f"Multiple configurations in database ({names}). "
+                "Specify 'configuration' in the request or set a default in config.yaml."
             )
             raise ValueError(msg)
-        self._active_config = configs[0]
-        return self._active_config
+        return configs[0]
 
     @property
     def active_configuration(self) -> StoredConfiguration:
@@ -203,8 +199,6 @@ class Pipeline:
         else:
             report("Файлы на диске сохранены (remove_files=false)")
 
-        if self._active_config is not None and self._active_config.id == cfg.id:
-            self._active_config = None
         self._faiss = None
 
         report(f"Конфигурация «{cfg.name}» удалена")
@@ -294,13 +288,6 @@ class Pipeline:
             )
 
         config_id = self.indexer.upsert_configuration(config_info)
-        stored = self.indexer.get_configuration(config_info.name)
-        if stored is None:
-            msg = f"Failed to store configuration {config_info.name}"
-            raise RuntimeError(msg)
-
-        self._active_config = stored
-        self.config.configuration = config_info.name
         stats.configuration_name = config_info.name
         stats.configuration_synonym = config_info.synonym
 
@@ -574,8 +561,7 @@ class Pipeline:
         mapping = {chunk_id: i for i, chunk_id in enumerate(chunk_ids)}
         self.indexer.clear_chunk_vector_ids(config_id)
         self.indexer.update_chunk_vector_ids(mapping)
-        if configuration_name == self.config.configuration:
-            self._faiss = faiss_idx
+        self._faiss = None
 
         computed_count = len(miss_indices)
         if stats is not None:
@@ -653,11 +639,12 @@ class Pipeline:
         self,
         object_name: str,
         *,
+        configuration: StoredConfiguration | None = None,
         rights: str | None = None,
         metadata_type: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, object]]:
-        cfg = self.active_configuration
+        cfg = configuration or self.active_configuration
         role_chunks = self.indexer.get_role_chunks_for_search(cfg.id)
         return search_roles_by_object(
             role_chunks,
@@ -667,12 +654,18 @@ class Pipeline:
             limit=limit,
         )
 
-    def search(self, query: str, *, top_k: int = 5) -> list[dict[str, object]]:
-        cfg = self.active_configuration
-        self._faiss = self.faiss_index_for(cfg.name)
-        self._faiss.load()
+    def search(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        configuration: StoredConfiguration | None = None,
+    ) -> list[dict[str, object]]:
+        cfg = configuration or self.active_configuration
+        faiss_idx = self.faiss_index_for(cfg.name)
+        faiss_idx.load()
         fetch_k = max(top_k * 8, top_k)
-        results = self._faiss.search(self.embedding_provider, query, top_k=fetch_k)
+        results = faiss_idx.search(self.embedding_provider_for(cfg.name), query, top_k=fetch_k)
         hits = [self._result_to_dict(r) for r in results]
         hits = [h for h in hits if h.get("name")]
         lexical = self._lexical_name_hits(query, cfg.id)
@@ -739,8 +732,14 @@ class Pipeline:
         ranked = sorted(best.values(), key=lambda h: hit_score(h), reverse=True)
         return ranked[:top_k]
 
-    def query_rag(self, question: str, *, top_k: int = 5) -> dict[str, object]:
-        hits = self.search(question, top_k=top_k)
+    def query_rag(
+        self,
+        question: str,
+        *,
+        top_k: int = 5,
+        configuration: StoredConfiguration | None = None,
+    ) -> dict[str, object]:
+        hits = self.search(question, top_k=top_k, configuration=configuration)
         context_parts: list[str] = []
         for hit in hits:
             text = str(hit.get("text", ""))

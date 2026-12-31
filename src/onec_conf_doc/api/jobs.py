@@ -269,8 +269,6 @@ def run_embed_job(
         if chunks == 0:
             msg = "Нет чанков в базе — сначала выполните полную индексацию"
             raise ValueError(msg)
-        pipeline._active_config = row
-        pipeline.config.configuration = configuration_name
         stats = IndexStats(
             configuration_name=configuration_name,
             configuration_synonym=row.synonym,
