@@ -116,6 +116,12 @@ class FaissIndex:
         return self._stored_model
 
     @property
+    def ntotal(self) -> int:
+        if self._index is None:
+            return 0
+        return int(self._index.ntotal)
+
+    @property
     def built_at(self) -> str | None:
         return self._built_at
 

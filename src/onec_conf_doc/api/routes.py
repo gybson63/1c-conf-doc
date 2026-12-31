@@ -976,9 +976,12 @@ def create_router() -> APIRouter:
     @router.post("/search")
     def search(body: SearchRequest, request: Request) -> list[dict[str, Any]]:
         pipeline, cfg = resolve_pipeline(request, body.configuration)
-        results = pipeline.search(body.query, top_k=body.top_k, configuration=cfg)
-        if body.object_type:
-            results = [r for r in results if r.get("object_type") == body.object_type]
+        results = pipeline.search(
+            body.query,
+            top_k=body.top_k,
+            configuration=cfg,
+            object_type=body.object_type,
+        )
         if not body.full:
             for hit in results:
                 text = str(hit.get("text", ""))

@@ -90,6 +90,7 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             full: True — полный текст чанка; False — превью до 800 символов.
             include_fields: True — для top-1 добавить odata_fields (JSON реквизитов из SQLite).
             object_type: Фильтр типа метаданных (Document, Catalog, Enum, …).
+                Сравнение без учёта регистра. Отбор выполняется до обрезки по top_k.
             configuration: Имя конфигурации для этого запроса. По умолчанию используется
                 CONF_DOC_CONFIGURATION, затем настройка сервера или единственная конфигурация
                 в БД. Если их несколько и нет значения по умолчанию, укажите имя из
