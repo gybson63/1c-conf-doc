@@ -7,22 +7,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from onec_conf_doc.mcp.client import ConfDocApiClient, ConfDocApiError
+from onec_conf_doc.mcp.client import ConfDocApiClient
 
 JsonText = str
 
 
 def _dump(data: Any) -> JsonText:
     return json.dumps(data, ensure_ascii=False, indent=2)
-
-
-def _error_message(exc: Exception) -> JsonText:
-    if isinstance(exc, ConfDocApiError):
-        payload: dict[str, Any] = {"error": str(exc)}
-        if exc.status_code is not None:
-            payload["status_code"] = exc.status_code
-        return _dump(payload)
-    return _dump({"error": str(exc)})
 
 
 def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
@@ -58,20 +49,14 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
     @mcp.tool()
     def conf_doc_health() -> JsonText:
         """Проверить доступность conf-doc API."""
-        try:
-            with _client() as api:
-                return _dump(api.health())
-        except Exception as exc:  # noqa: BLE001 — return error text to the agent
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.health())
 
     @mcp.tool()
     def conf_doc_list_configurations() -> JsonText:
         """Список проиндексированных конфигураций 1С на сервере."""
-        try:
-            with _client() as api:
-                return _dump(api.list_configurations())
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.list_configurations())
 
     @mcp.tool()
     def conf_doc_search(
@@ -96,20 +81,17 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
                 в БД. Если их несколько и нет значения по умолчанию, укажите имя из
                 conf_doc_list_configurations.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.search(
-                        query,
-                        top_k=top_k,
-                        full=full,
-                        include_fields=include_fields,
-                        object_type=object_type,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.search(
+                    query,
+                    top_k=top_k,
+                    full=full,
+                    include_fields=include_fields,
+                    object_type=object_type,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_list_objects(
@@ -126,18 +108,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             configuration: Имя конфигурации.
             limit: Максимум записей (1–500).
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.list_objects(
-                        q=q,
-                        object_type=object_type,
-                        configuration=configuration,
-                        limit=limit,
-                    )
+        with _client() as api:
+            return _dump(
+                api.list_objects(
+                    q=q,
+                    object_type=object_type,
+                    configuration=configuration,
+                    limit=limit,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_object(
@@ -152,11 +131,8 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             name: Имя объекта (например «Отпуск»).
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(api.get_object(object_type, name, configuration=configuration))
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.get_object(object_type, name, configuration=configuration))
 
     @mcp.tool()
     def conf_doc_get_object_fields(
@@ -171,11 +147,8 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             name: Имя объекта.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(api.get_object_fields(object_type, name, configuration=configuration))
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.get_object_fields(object_type, name, configuration=configuration))
 
     @mcp.tool()
     def conf_doc_get_object_field(
@@ -192,18 +165,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             field_name: Имя поля или табличной части.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_object_field(
-                        object_type,
-                        name,
-                        field_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_object_field(
+                    object_type,
+                    name,
+                    field_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_tabular_section(
@@ -220,18 +190,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             section_name: Имя табличной части.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_tabular_section(
-                        object_type,
-                        name,
-                        section_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_tabular_section(
+                    object_type,
+                    name,
+                    section_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_list_forms(
@@ -246,11 +213,8 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             name: Имя объекта; для CommonForm совпадает с именем формы.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(api.list_forms(object_type, name, configuration=configuration))
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.list_forms(object_type, name, configuration=configuration))
 
     @mcp.tool()
     def conf_doc_get_form(
@@ -270,18 +234,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             form_name: Имя формы; для CommonForm совпадает с name.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_form(
-                        object_type,
-                        name,
-                        form_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_form(
+                    object_type,
+                    name,
+                    form_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_list_form_elements(
@@ -306,22 +267,19 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             parent: Имя родительского элемента.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.list_form_elements(
-                        object_type,
-                        name,
-                        form_name,
-                        kind=kind,
-                        visible=visible,
-                        q=q,
-                        parent=parent,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.list_form_elements(
+                    object_type,
+                    name,
+                    form_name,
+                    kind=kind,
+                    visible=visible,
+                    q=q,
+                    parent=parent,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_form_element(
@@ -340,19 +298,16 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             element_name: Имя элемента формы.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_form_element(
-                        object_type,
-                        name,
-                        form_name,
-                        element_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_form_element(
+                    object_type,
+                    name,
+                    form_name,
+                    element_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_form_table(
@@ -371,19 +326,16 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             table_name: Имя таблицы на форме.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_form_table(
-                        object_type,
-                        name,
-                        form_name,
-                        table_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_form_table(
+                    object_type,
+                    name,
+                    form_name,
+                    table_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_form_attribute(
@@ -402,19 +354,16 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             attribute_name: Имя реквизита формы.
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_form_attribute(
-                        object_type,
-                        name,
-                        form_name,
-                        attribute_name,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_form_attribute(
+                    object_type,
+                    name,
+                    form_name,
+                    attribute_name,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_search_roles_by_object(
@@ -433,19 +382,16 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             configuration: Имя конфигурации.
             limit: Максимум результатов (1–500).
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.search_roles_by_object(
-                        object_name,
-                        rights=rights,
-                        metadata_type=metadata_type,
-                        configuration=configuration,
-                        limit=limit,
-                    )
+        with _client() as api:
+            return _dump(
+                api.search_roles_by_object(
+                    object_name,
+                    rights=rights,
+                    metadata_type=metadata_type,
+                    configuration=configuration,
+                    limit=limit,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_get_object_chunk(
@@ -462,18 +408,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             chunk_index: Индекс чанка из get_object (0 — overview/справка, далее реквизиты и ТЧ).
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(
-                    api.get_object_chunk(
-                        object_type,
-                        name,
-                        chunk_index,
-                        configuration=configuration,
-                    )
+        with _client() as api:
+            return _dump(
+                api.get_object_chunk(
+                    object_type,
+                    name,
+                    chunk_index,
+                    configuration=configuration,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+            )
 
     @mcp.tool()
     def conf_doc_query(
@@ -488,11 +431,8 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
             top_k: Число фрагментов контекста (1–20).
             configuration: Имя конфигурации.
         """
-        try:
-            with _client() as api:
-                return _dump(api.query_rag(question, top_k=top_k, configuration=configuration))
-        except Exception as exc:  # noqa: BLE001
-            return _error_message(exc)
+        with _client() as api:
+            return _dump(api.query_rag(question, top_k=top_k, configuration=configuration))
 
     return mcp
 

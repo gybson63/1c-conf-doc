@@ -350,8 +350,13 @@ def serve_cmd(
     bind_port = port or cfg.api.port
 
     from onec_conf_doc.api.app import create_app
+    from onec_conf_doc.storage.sqlite import MetadataDatabaseError
 
-    api_app = create_app(cfg, config_path=config_path)
+    try:
+        api_app = create_app(cfg, config_path=config_path)
+    except MetadataDatabaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
     uvicorn.run(api_app, host=bind_host, port=bind_port)
 
 

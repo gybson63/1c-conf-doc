@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -58,6 +59,21 @@ def api_client(tmp_path: Path) -> ConfDocApiClient:
 def test_client_requires_base_url() -> None:
     with pytest.raises(ValueError, match="CONF_DOC_API_URL"):
         ConfDocApiClient("")
+
+
+def test_client_connection_refused_mentions_api_url() -> None:
+    url = "http://127.0.0.1:1"
+    client = ConfDocApiClient(url, timeout=2.0)
+    try:
+        with pytest.raises(ConfDocApiError) as exc_info:
+            client.health()
+    finally:
+        client.close()
+    message = str(exc_info.value)
+    assert url in message
+    assert "CONF_DOC_API_URL" in message
+    assert "conf-doc serve" in message
+    assert message.strip() not in {"[Errno 111] Connection refused", "[WinError 10061]"}
 
 
 def test_client_health_and_search(api_client: ConfDocApiClient) -> None:
@@ -232,6 +248,57 @@ def test_client_forms_drilldown(api_client: ConfDocApiClient) -> None:
     assert attribute["name"] == "ОстаткиТоваров"
     col_names = {c["name"] for c in attribute["columns"]}
     assert "Склад" in col_names
+
+
+def test_mcp_tool_error_sets_is_error(api_client: ConfDocApiClient) -> None:
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from onec_conf_doc.mcp.server import create_mcp_server
+
+    server = create_mcp_server(client=api_client)
+    arguments = {"object_type": "Catalog", "name": "НетТакого"}
+    with pytest.raises((ToolError, ConfDocApiError)):
+        asyncio.run(server.call_tool("conf_doc_get_object", arguments))
+
+    handler = server._mcp_server.request_handlers[CallToolRequest]  # noqa: SLF001
+    request = CallToolRequest(
+        method="tools/call",
+        params=CallToolRequestParams(name="conf_doc_get_object", arguments=arguments),
+    )
+    result = asyncio.run(handler(request))
+    payload = result.root
+    assert payload.isError is True
+    text = payload.content[0].text
+    assert "Object not found" in text
+    assert '"error"' not in text
+
+
+def test_mcp_connection_error_mentions_api_url() -> None:
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from onec_conf_doc.mcp.server import create_mcp_server
+
+    url = "http://127.0.0.1:1"
+    client = ConfDocApiClient(url, timeout=2.0)
+    try:
+        server = create_mcp_server(client=client)
+        handler = server._mcp_server.request_handlers[CallToolRequest]  # noqa: SLF001
+        request = CallToolRequest(
+            method="tools/call",
+            params=CallToolRequestParams(name="conf_doc_health", arguments={}),
+        )
+        result = asyncio.run(handler(request))
+    finally:
+        client.close()
+    payload = result.root
+    assert payload.isError is True
+    text = payload.content[0].text
+    assert url in text
+    assert "CONF_DOC_API_URL" in text
+    assert "conf-doc serve" in text
 
 
 def test_client_form_element_not_found(api_client: ConfDocApiClient) -> None:

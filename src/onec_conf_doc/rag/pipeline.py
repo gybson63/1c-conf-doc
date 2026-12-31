@@ -23,7 +23,11 @@ from onec_conf_doc.progress import iter_progress, use_progress
 from onec_conf_doc.rag.chunker import chunk_file
 from onec_conf_doc.rag.embedding_cache import EmbeddingCache
 from onec_conf_doc.rag.embeddings import create_embedding_provider
-from onec_conf_doc.rag.embeddings.base import EmbeddingProvider
+from onec_conf_doc.rag.embeddings.base import (
+    EmbeddingProvider,
+    EmbeddingUnavailableError,
+    embedding_unavailable_error,
+)
 from onec_conf_doc.rag.faiss_index import FaissIndex, SearchResult
 from onec_conf_doc.rag.llm import LLMProvider, create_llm_provider
 from onec_conf_doc.rag.role_search import search_roles_by_object
@@ -664,12 +668,48 @@ class Pipeline:
         object_type: str | None = None,
     ) -> list[dict[str, object]]:
         cfg = configuration or self.active_configuration
-        faiss_idx = self.faiss_index_for(cfg.name)
-        faiss_idx.load()
         requested_type = object_type.strip() if object_type else ""
+        try:
+            return self._semantic_search(
+                query,
+                top_k=top_k,
+                cfg=cfg,
+                requested_type=requested_type,
+            )
+        except EmbeddingUnavailableError as exc:
+            logger.warning("Embedding search unavailable: %s", exc)
+            hits = self._lexical_only_hits(query, cfg.id, requested_type, top_k=top_k)
+            if hits:
+                return hits
+            raise
+
+    def _provider_for_search(self, configuration_name: str) -> EmbeddingProvider:
+        try:
+            provider = self.embedding_provider_for(configuration_name)
+            _ = provider.dimension
+        except EmbeddingUnavailableError:
+            raise
+        except Exception as exc:
+            raise embedding_unavailable_error(exc) from exc
+        return _SearchEmbeddingProvider(provider)
+
+    def _semantic_search(
+        self,
+        query: str,
+        *,
+        top_k: int,
+        cfg: StoredConfiguration,
+        requested_type: str,
+    ) -> list[dict[str, object]]:
+        provider = self._provider_for_search(cfg.name)
+        faiss_idx = FaissIndex(
+            self.config.vectors_dir_for(cfg.name),
+            self.config.faiss,
+            provider.dimension,
+        )
+        faiss_idx.load()
         fetch_k = max(top_k * 8, top_k)
         ntotal = faiss_idx.ntotal
-        provider = self.embedding_provider_for(cfg.name)
 
         while True:
             results = faiss_idx.search(provider, query, top_k=fetch_k)
@@ -696,6 +736,28 @@ class Pipeline:
                 deduped = self._dedupe_hits(hits, top_k=max(len(hits), top_k))
                 return self._rank_hits(deduped, top_k=top_k)
             fetch_k = min(ntotal, max(fetch_k * 2, fetch_k + 1))
+
+    def _lexical_only_hits(
+        self,
+        query: str,
+        config_id: int,
+        requested_type: str,
+        *,
+        top_k: int,
+    ) -> list[dict[str, object]]:
+        lexical = self._lexical_name_hits(query, config_id)
+        if requested_type:
+            lexical = [
+                h for h in lexical if object_type_matches(h.get("object_type", ""), requested_type)
+            ]
+        if not lexical:
+            return []
+        hits = apply_name_match_boost([], query, lexical)
+        if not requested_type:
+            deduped = self._dedupe_hits(hits, top_k=top_k * 3)
+            return self._rank_hits(deduped, top_k=top_k)
+        deduped = self._dedupe_hits(hits, top_k=max(len(hits), top_k))
+        return self._rank_hits(deduped, top_k=top_k)
 
     def _lexical_name_hits(self, query: str, config_id: int) -> list[dict[str, object]]:
         objects = self.indexer.find_objects_by_exact_name(config_id, query)
@@ -798,6 +860,36 @@ class Pipeline:
             "md_path": row.get("md_path", ""),
             "chunk_index": row.get("chunk_index", 0),
         }
+
+
+class _SearchEmbeddingProvider:
+    """Convert provider failures during search into EmbeddingUnavailableError."""
+
+    def __init__(self, inner: EmbeddingProvider) -> None:
+        self._inner = inner
+
+    @property
+    def dimension(self) -> int:
+        try:
+            return self._inner.dimension
+        except Exception as exc:
+            raise embedding_unavailable_error(exc) from exc
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        try:
+            return self._inner.embed_documents(texts)
+        except EmbeddingUnavailableError:
+            raise
+        except Exception as exc:
+            raise embedding_unavailable_error(exc) from exc
+
+    def embed_query(self, text: str) -> list[float]:
+        try:
+            return self._inner.embed_query(text)
+        except EmbeddingUnavailableError:
+            raise
+        except Exception as exc:
+            raise embedding_unavailable_error(exc) from exc
 
 
 def _assert_path_inside_parent(path: Path, parent: Path) -> Path:

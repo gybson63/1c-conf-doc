@@ -57,6 +57,12 @@ class ConfDocApiClient:
     def _resolve_configuration(self, configuration: str | None) -> str | None:
         return configuration or self.default_configuration
 
+    def _connection_error(self, exc: BaseException) -> ConfDocApiError:
+        return ConfDocApiError(
+            f"Сервер conf-doc не отвечает по адресу {self.base_url}. "
+            f"Проверьте {ENV_API_URL} и запустите conf-doc serve. ({exc})"
+        )
+
     def _request(
         self,
         method: str,
@@ -65,7 +71,10 @@ class ConfDocApiClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
-        response = self._client.request(method, path, params=params, json=json_body)
+        try:
+            response = self._client.request(method, path, params=params, json=json_body)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise self._connection_error(exc) from exc
         if response.is_success:
             if not response.content:
                 return {}
