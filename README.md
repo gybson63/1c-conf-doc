@@ -279,7 +279,7 @@ Backend для MCP и CLI. После `conf-doc serve` (или `docker compose u
 | `GET /configurations/jobs`, `GET /configurations/jobs/{id}` | Фоновые задачи |
 | `DELETE /configurations/{name}` | Удаление конфигурации |
 | `POST /reindex` | *(устарел)* переиндексация |
-| `GET /objects?type=Catalog&configuration=...` | Поиск объектов в SQLite |
+| `GET /objects?object_type=Catalog&configuration=...` | Поиск объектов в SQLite (по умолчанию не больше 50 записей) |
 | `GET /objects/{type}/{name}?configuration=...` | Карточка объекта, список чанков |
 | `GET /objects/{type}/{name}/fields` | Реквизиты и табличные части (SQLite) |
 | `GET /objects/{type}/{name}/fields/{field_name}` | Одно поле |

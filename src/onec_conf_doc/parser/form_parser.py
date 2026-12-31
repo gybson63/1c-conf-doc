@@ -297,14 +297,16 @@ class FormIndex:
         q: str | None = None,
         parent: str | None = None,
     ) -> list[dict[str, object]]:
-        query = q.casefold() if q else None
+        kind_filter = kind.strip() if kind and kind.strip() else None
+        parent_filter = parent.strip() if parent and parent.strip() else None
+        query = q.strip().casefold() if q and q.strip() else None
         result: list[dict[str, object]] = []
         for item in self._elements:
-            if kind is not None and item.kind != kind:
+            if kind_filter is not None and item.kind != kind_filter:
                 continue
             if visible is not None and item.visible != visible:
                 continue
-            if parent is not None and item.parent != parent:
+            if parent_filter is not None and item.parent != parent_filter:
                 continue
             if query is not None:
                 haystack = " ".join((item.name, item.title, item.data_path)).casefold()

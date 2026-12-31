@@ -5,15 +5,40 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import ConfigDict, Field
 
 from onec_conf_doc.mcp.client import ConfDocApiClient
 
 JsonText = str
 
+_CONFIGURATION_DESCRIPTION = (
+    "Имя конфигурации для этого запроса. По умолчанию используется "
+    "CONF_DOC_CONFIGURATION, затем настройка сервера или единственная конфигурация "
+    "в БД. Если их несколько и нет значения по умолчанию, укажите имя из "
+    "conf_doc_list_configurations."
+)
+_OBJECT_TYPE_DESCRIPTION = (
+    "Тип метаданных (Document, Catalog, Enum, …). Сравнение без учёта регистра. "
+    "Неизвестный или неподдерживаемый тип (например EventSubscription) — ошибка "
+    "со списком допустимых типов."
+)
+
 
 def _dump(data: Any) -> JsonText:
     return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+def _forbid_extra_tool_arguments(mcp: Any) -> None:
+    """Reject unknown MCP tool arguments and publish additionalProperties: false."""
+    for tool in mcp._tool_manager.list_tools():
+        model = tool.fn_metadata.arg_model
+        model.model_config = ConfigDict(**{**dict(model.model_config), "extra": "forbid"})
+        model.model_rebuild(force=True)
+        schema = model.model_json_schema(by_alias=True)
+        schema["additionalProperties"] = False
+        tool.parameters = schema
 
 
 def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
@@ -60,12 +85,31 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_search(
-        query: str,
-        top_k: int = 5,
-        full: bool = False,
-        include_fields: bool = True,
-        object_type: str | None = None,
-        configuration: str | None = None,
+        query: Annotated[str, Field(description="Поисковый запрос на естественном языке.")],
+        top_k: Annotated[
+            int,
+            Field(description="Число результатов (1–50). Ответ — JSON-массив без total/has_more."),
+        ] = 5,
+        full: Annotated[
+            bool,
+            Field(description="True — полный текст чанка; False — превью до 800 символов."),
+        ] = False,
+        include_fields: Annotated[
+            bool,
+            Field(
+                description=("True — для top-1 добавить odata_fields (JSON реквизитов из SQLite).")
+            ),
+        ] = True,
+        object_type: Annotated[
+            str | None,
+            Field(
+                description=(
+                    f"{_OBJECT_TYPE_DESCRIPTION} Отбор выполняется до обрезки по top_k. "
+                    "Пустая строка не фильтрует."
+                )
+            ),
+        ] = None,
+        configuration: Annotated[str | None, Field(description=_CONFIGURATION_DESCRIPTION)] = None,
     ) -> JsonText:
         """Семантический поиск по документации конфигурации 1С (FAISS + ранжирование).
 
@@ -95,10 +139,28 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_list_objects(
-        q: str | None = None,
-        object_type: str | None = None,
-        configuration: str | None = None,
-        limit: int = 50,
+        q: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Подстрока имени, синонима или комментария объекта. Пустая строка не фильтрует."
+                )
+            ),
+        ] = None,
+        object_type: Annotated[str | None, Field(description=_OBJECT_TYPE_DESCRIPTION)] = None,
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(
+                description=(
+                    "Максимум записей (1–500). По умолчанию 50: список обрезается, "
+                    "JSON остаётся массивом без total/has_more. Если вернулось ровно "
+                    "limit объектов, выборка может быть неполной."
+                )
+            ),
+        ] = 50,
     ) -> JsonText:
         """Поиск объектов метаданных по имени в SQLite (точное/подстрочное совпадение).
 
@@ -120,9 +182,11 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_object(
-        object_type: str,
-        name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта (например «Отпуск»).")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Карточка объекта метаданных: реквизиты, счётчики, список чанков, help_pages.
 
@@ -136,9 +200,11 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_object_fields(
-        object_type: str,
-        name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Реквизиты, измерения, ресурсы и табличные части объекта (типы, синонимы).
 
@@ -152,10 +218,12 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_object_field(
-        object_type: str,
-        name: str,
-        field_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        field_name: Annotated[str, Field(description="Имя поля или табличной части.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Один реквизит/измерение/ресурс или табличная часть по имени.
 
@@ -177,10 +245,12 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_tabular_section(
-        object_type: str,
-        name: str,
-        section_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        section_name: Annotated[str, Field(description="Имя табличной части.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Табличная часть объекта с реквизитами строки.
 
@@ -202,9 +272,14 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_list_forms(
-        object_type: str,
-        name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[
+            str,
+            Field(description="Имя объекта; для CommonForm совпадает с именем формы."),
+        ],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Список управляемых форм объекта метаданных.
 
@@ -218,10 +293,15 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_form(
-        object_type: str,
-        name: str,
-        form_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        form_name: Annotated[
+            str,
+            Field(description="Имя формы; для CommonForm совпадает с name."),
+        ],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Обзор управляемой формы: таблицы, скрытые элементы, реквизиты, команды.
 
@@ -246,14 +326,30 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_list_form_elements(
-        object_type: str,
-        name: str,
-        form_name: str,
-        kind: str | None = None,
-        visible: bool | None = None,
-        q: str | None = None,
-        parent: str | None = None,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        form_name: Annotated[str, Field(description="Имя формы.")],
+        kind: Annotated[
+            str | None,
+            Field(description="Тип элемента (Table, InputField, …). Пустая строка не фильтрует."),
+        ] = None,
+        visible: Annotated[
+            bool | None,
+            Field(description="Фильтр видимости; не задан — все элементы."),
+        ] = None,
+        q: Annotated[
+            str | None,
+            Field(
+                description="Подстрока имени, заголовка или DataPath. Пустая строка не фильтрует."
+            ),
+        ] = None,
+        parent: Annotated[
+            str | None,
+            Field(description="Имя родительского элемента. Пустая строка не фильтрует."),
+        ] = None,
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Список элементов формы с фильтрами kind, visible, q, parent.
 
@@ -283,11 +379,13 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_form_element(
-        object_type: str,
-        name: str,
-        form_name: str,
-        element_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        form_name: Annotated[str, Field(description="Имя формы.")],
+        element_name: Annotated[str, Field(description="Имя элемента формы.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Карточка элемента формы: видимость, DataPath, события, дочерние элементы.
 
@@ -311,11 +409,13 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_form_table(
-        object_type: str,
-        name: str,
-        form_name: str,
-        table_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        form_name: Annotated[str, Field(description="Имя формы.")],
+        table_name: Annotated[str, Field(description="Имя таблицы на форме.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Таблица формы: колонки, DataPath, видимость, командная панель.
 
@@ -339,11 +439,13 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_form_attribute(
-        object_type: str,
-        name: str,
-        form_name: str,
-        attribute_name: str,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        form_name: Annotated[str, Field(description="Имя формы.")],
+        attribute_name: Annotated[str, Field(description="Имя реквизита формы.")],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Реквизит формы: тип и колонки (для таблиц значений).
 
@@ -367,11 +469,33 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_search_roles_by_object(
-        object_name: str,
-        rights: str | None = None,
-        metadata_type: str | None = None,
-        configuration: str | None = None,
-        limit: int = 100,
+        object_name: Annotated[
+            str,
+            Field(description="Имя объекта, например «Номенклатура» или «Catalog.Номенклатура»."),
+        ],
+        rights: Annotated[
+            str | None,
+            Field(
+                description="Фильтр прав через запятую (Read, View, …); роль должна выдавать все."
+            ),
+        ] = None,
+        metadata_type: Annotated[
+            str | None,
+            Field(description="Ограничить секцией прав (Catalog, Document, …)."),
+        ] = None,
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(
+                description=(
+                    "Максимум результатов (1–500). По умолчанию 100: список обрезается, "
+                    "JSON остаётся массивом без total/has_more. Если вернулось ровно "
+                    "limit ролей, выборка может быть неполной."
+                )
+            ),
+        ] = 100,
     ) -> JsonText:
         """Роли с правами на указанный объект метаданных (точный поиск по таблицам прав).
 
@@ -395,10 +519,19 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_get_object_chunk(
-        object_type: str,
-        name: str,
-        chunk_index: int,
-        configuration: str | None = None,
+        object_type: Annotated[str, Field(description=_OBJECT_TYPE_DESCRIPTION)],
+        name: Annotated[str, Field(description="Имя объекта.")],
+        chunk_index: Annotated[
+            int,
+            Field(
+                description=(
+                    "Индекс чанка из get_object (0 — overview/справка, далее реквизиты и ТЧ)."
+                )
+            ),
+        ],
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """Полный текст фрагмента документации объекта (реквизиты, справка, формы).
 
@@ -420,9 +553,11 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
 
     @mcp.tool()
     def conf_doc_query(
-        question: str,
-        top_k: int = 5,
-        configuration: str | None = None,
+        question: Annotated[str, Field(description="Вопрос на естественном языке.")],
+        top_k: Annotated[int, Field(description="Число фрагментов контекста (1–20).")] = 5,
+        configuration: Annotated[
+            str | None, Field(description="Имя конфигурации для этого запроса.")
+        ] = None,
     ) -> JsonText:
         """RAG-ответ LLM по документации конфигурации (требует llm.provider на сервере).
 
@@ -434,6 +569,7 @@ def create_mcp_server(client: ConfDocApiClient | None = None) -> Any:
         with _client() as api:
             return _dump(api.query_rag(question, top_k=top_k, configuration=configuration))
 
+    _forbid_extra_tool_arguments(mcp)
     return mcp
 
 

@@ -669,15 +669,16 @@ class SQLiteIndexer:
             sql += " AND config_id = ?"
             params.append(config_id)
         if object_type:
-            sql += " AND object_type = ?"
+            sql += " AND object_type = ? COLLATE NOCASE"
             params.append(object_type)
-        if query:
+        query_filter = query.strip() if query else ""
+        if query_filter:
             sql += """
                 AND (instr(casefold(name), ?)
                      OR instr(casefold(synonym), ?)
                      OR instr(casefold(comment), ?))
             """
-            params.extend([query.casefold()] * 3)
+            params.extend([query_filter.casefold()] * 3)
         sql += " ORDER BY object_type, name LIMIT ?"
         params.append(limit)
 

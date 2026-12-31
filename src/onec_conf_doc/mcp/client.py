@@ -275,13 +275,13 @@ class ConfDocApiClient:
         resolved = self._resolve_configuration(configuration)
         if resolved:
             params["configuration"] = resolved
-        if kind is not None:
+        if kind:
             params["kind"] = kind
         if visible is not None:
             params["visible"] = visible
-        if q is not None:
+        if q:
             params["q"] = q
-        if parent is not None:
+        if parent:
             params["parent"] = parent
         path = (
             f"/objects/{quote(object_type, safe='')}/{quote(name, safe='')}"

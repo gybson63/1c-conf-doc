@@ -18,7 +18,8 @@ from onec_conf_doc.export_slot import (
     slot_has_export,
     validate_slot_name,
 )
-from onec_conf_doc.rag.pipeline import IndexStats, Pipeline
+from onec_conf_doc.rag.embeddings.base import EmbeddingUnavailableError
+from onec_conf_doc.rag.pipeline import IndexStats, Pipeline, VectorsMissingError
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -220,7 +221,11 @@ def search_cmd(
     pipeline = Pipeline(cfg)
     active = pipeline.active_configuration
     typer.echo(f"Конфигурация: {active.name} ({active.synonym or active.name})")
-    results = pipeline.search(query, top_k=top_k)
+    try:
+        results = pipeline.search(query, top_k=top_k)
+    except (VectorsMissingError, EmbeddingUnavailableError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
     if not results:
         hint = pipeline.embedding_status()
         if hint:
