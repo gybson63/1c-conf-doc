@@ -594,7 +594,7 @@ function embeddingStatusLabel(config) {
     return `<span class="ok-text" title="FAISS · ${escapeHtml(provider)} · ${escapeHtml(model || "ok")}">${escapeHtml(provider || "готов")} · ${escapeHtml(model || "ok")}${escapeHtml(custom)}</span>`;
   }
   if (config.embedding_status === "stale") {
-    return `<span class="warn-text" title="Модель в индексе не совпадает с настройками">устарел: ${escapeHtml(model || "?")}</span>`;
+    return `<span class="warn-text" title="Индекс поиска устарел: модель не совпадает с настройками или часть чанков без векторов">устарел: ${escapeHtml(model || "?")}</span>`;
   }
   return '<span class="warn-text" title="FAISS-индекс не построен">нет индекса</span>';
 }

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from onec_conf_doc.metadata.object_fields import parse_form_names_from_source_xml
+from onec_conf_doc.metadata.object_fields import (
+    FormNamesUnavailable,
+    parse_form_names_from_source_xml,
+)
 from onec_conf_doc.parser.form_parser import FormIndex, parse_form, resolve_form_xml_path
 
 BOUND_EXPORT_REQUIRED = (
@@ -45,10 +48,17 @@ def object_form_names(
     name: str,
     source_xml: str,
 ) -> list[dict[str, str]]:
-    """Return form names for an object; a common form is the object itself."""
+    """Return form names for an object; a common form is the object itself.
+
+    Raises:
+        BoundExportRequired: object metadata XML cannot be read.
+    """
     if object_type == "CommonForm":
         return [{"name": name}]
-    return parse_form_names_from_source_xml(source_xml)
+    try:
+        return parse_form_names_from_source_xml(source_xml)
+    except FormNamesUnavailable as exc:
+        raise BoundExportRequired(BOUND_EXPORT_REQUIRED) from exc
 
 
 def load_managed_form(

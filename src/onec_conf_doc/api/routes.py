@@ -68,6 +68,7 @@ from onec_conf_doc.metadata.forms import (
     object_form_names,
     resolve_form_export_root,
 )
+from onec_conf_doc.metadata.index_drift import export_newer_than_index
 from onec_conf_doc.metadata.object_fields import (
     find_object_field,
     name_list_from_fields,
@@ -75,7 +76,7 @@ from onec_conf_doc.metadata.object_fields import (
     tabular_section_payload,
 )
 from onec_conf_doc.metadata.odata import build_odata_fields_payload
-from onec_conf_doc.parser.form_parser import FormIndex, FormParseError
+from onec_conf_doc.parser.form_parser import FormIndex, FormParseError, resolve_form_xml_path
 from onec_conf_doc.parser.type_registry import (
     ObjectTypeFilterError,
     blank_to_none,
@@ -220,7 +221,8 @@ def _configuration_summary(
     export_linked = slot_export_linked(config, name)
     import_source_path = slot_import_source_path(config, name)
     import_source_ok = slot_import_source_ok(config, name)
-    embedding_status = _embedding_index_status(config, name) if in_database else "missing"
+    embedding_status = _embedding_index_status(config, pipeline, name) if in_database else "missing"
+    chunks_missing_vectors = _chunks_missing_vectors(pipeline, name) if in_database else 0
     return {
         "name": name,
         "synonym": synonym,
@@ -239,6 +241,7 @@ def _configuration_summary(
         "embedding_status": embedding_status
         if in_database
         else ("missing" if not has_export else "ready"),
+        "chunks_missing_vectors": chunks_missing_vectors,
         "embeddings_provider": config.embeddings_for(name).provider,
         "embeddings_model": config.embeddings_for(name).model,
         "embeddings_custom": name in config.configuration_embeddings,
@@ -323,6 +326,110 @@ def _form_export_root(config: AppConfig, cfg: StoredConfiguration) -> Path:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _require_object_forms(
+    pipeline: Pipeline,
+    cfg: StoredConfiguration,
+    object_type: str,
+    name: str,
+    detail: dict[str, Any],
+) -> list[dict[str, str]]:
+    """List form names from the bound export, or HTTP 409 if the export cannot be read."""
+    _form_export_root(pipeline.config, cfg)
+    try:
+        return object_form_names(object_type, name, _source_xml_from_detail(detail))
+    except BoundExportRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _object_forms_if_readable(
+    pipeline: Pipeline,
+    cfg: StoredConfiguration,
+    object_type: str,
+    name: str,
+    detail: dict[str, Any],
+) -> list[dict[str, str]] | None:
+    """Return form names when the bound export can be read; otherwise None."""
+    try:
+        resolve_form_export_root(cfg.export_path, fallback_source=pipeline.config.source)
+        return object_form_names(object_type, name, _source_xml_from_detail(detail))
+    except BoundExportRequired:
+        return None
+
+
+def _object_form_xml_paths(
+    pipeline: Pipeline,
+    cfg: StoredConfiguration,
+    object_type: str,
+    name: str,
+    source_xml: str,
+) -> list[Path]:
+    try:
+        export_root = resolve_form_export_root(
+            cfg.export_path,
+            fallback_source=pipeline.config.source,
+        )
+        form_names = object_form_names(object_type, name, source_xml)
+    except BoundExportRequired:
+        return []
+    paths: list[Path] = []
+    for item in form_names:
+        form_name = str(item.get("name") or "")
+        if not form_name:
+            continue
+        try:
+            paths.append(resolve_form_xml_path(export_root, object_type, name, form_name))
+        except (FileNotFoundError, ValueError):
+            continue
+    return paths
+
+
+def _object_export_newer_than_index(
+    pipeline: Pipeline,
+    cfg: StoredConfiguration,
+    object_type: str,
+    name: str,
+    detail: dict[str, Any],
+) -> bool:
+    source_xml = _source_xml_from_detail(detail)
+    paths: list[Path | str] = [source_xml]
+    paths.extend(_object_form_xml_paths(pipeline, cfg, object_type, name, source_xml))
+    return export_newer_than_index(cfg.indexed_at, *paths)
+
+
+def _form_export_newer_than_index(
+    pipeline: Pipeline,
+    cfg: StoredConfiguration,
+    object_type: str,
+    name: str,
+    form_name: str,
+) -> bool:
+    detail = pipeline.indexer.get_object_detail(object_type, name, config_id=cfg.id)
+    source_xml = _source_xml_from_detail(detail) if detail is not None else ""
+    paths: list[Path | str] = [source_xml]
+    try:
+        export_root = resolve_form_export_root(
+            cfg.export_path,
+            fallback_source=pipeline.config.source,
+        )
+        resolved_form_name = name if object_type == "CommonForm" else form_name
+        paths.append(resolve_form_xml_path(export_root, object_type, name, resolved_form_name))
+    except (BoundExportRequired, FileNotFoundError, ValueError):
+        pass
+    return export_newer_than_index(cfg.indexed_at, *paths)
+
+
+def _with_drift_mark(payload: dict[str, Any], drifted: bool) -> dict[str, Any]:
+    payload["export_newer_than_index"] = drifted
+    return payload
+
+
+def _chunks_missing_vectors(pipeline: Pipeline, configuration_name: str) -> int:
+    stored = pipeline.indexer.get_configuration(configuration_name)
+    if stored is None:
+        return 0
+    return pipeline.indexer.count_chunks_missing_vectors(stored.id)
+
+
 def _load_form_index(
     pipeline: Pipeline,
     cfg: StoredConfiguration,
@@ -345,12 +452,25 @@ def _load_form_index(
         ) from exc
 
 
-def _embedding_index_status(config, configuration_name: str) -> str:
+def _embedding_index_status(config, pipeline: Pipeline, configuration_name: str) -> str:
     indexed_model = _indexed_embedding_model(config, configuration_name)
     expected_model = config.embeddings_for(configuration_name).model
     if indexed_model is None:
         return "missing"
     if indexed_model != expected_model:
+        return "stale"
+    stored = pipeline.indexer.get_configuration(configuration_name)
+    if stored is None:
+        return "missing"
+    if pipeline.indexer.count_chunks_missing_vectors(stored.id) > 0:
+        return "stale"
+    mapped_ids = FaissIndex.read_mapped_chunk_ids(config.vectors_dir_for(configuration_name))
+    if mapped_ids is None:
+        return "stale"
+    embeddable_ids = {
+        chunk_id for chunk_id, _text, _hash in pipeline.indexer.get_chunks_for_embedding(stored.id)
+    }
+    if mapped_ids != embeddable_ids:
         return "stale"
     return "ok"
 
@@ -1153,7 +1273,11 @@ def create_router() -> APIRouter:
                 status_code=404,
                 detail=(f"Field not found: {cfg.name} / {object_type}.{name} field={field_name}"),
             )
-        return found
+        detail = _require_object_detail(pipeline, cfg, object_type, name)
+        return _with_drift_mark(
+            found,
+            _object_export_newer_than_index(pipeline, cfg, object_type, name, detail),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/fields")
     def get_object_fields(
@@ -1173,7 +1297,11 @@ def create_router() -> APIRouter:
                 status_code=404,
                 detail=f"Object not found: {cfg.name} / {object_type}.{name}",
             )
-        return object_fields_payload(object_type, name, fields_data)
+        detail = _require_object_detail(pipeline, cfg, object_type, name)
+        return _with_drift_mark(
+            object_fields_payload(object_type, name, fields_data),
+            _object_export_newer_than_index(pipeline, cfg, object_type, name, detail),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/tabular-sections/{section_name}")
     def get_tabular_section(
@@ -1203,7 +1331,11 @@ def create_router() -> APIRouter:
                     f"{object_type}.{name} section={section_name}"
                 ),
             )
-        return section
+        detail = _require_object_detail(pipeline, cfg, object_type, name)
+        return _with_drift_mark(
+            section,
+            _object_export_newer_than_index(pipeline, cfg, object_type, name, detail),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms/{form_name}/elements/{element_name}")
     def get_form_element(
@@ -1225,7 +1357,10 @@ def create_router() -> APIRouter:
                     f"{object_type}.{name} form={form_name} element={element_name}"
                 ),
             )
-        return card
+        return _with_drift_mark(
+            dict(card),
+            _form_export_newer_than_index(pipeline, cfg, object_type, name, form_name),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms/{form_name}/elements")
     def list_form_elements(
@@ -1241,15 +1376,18 @@ def create_router() -> APIRouter:
     ) -> dict[str, Any]:
         pipeline, cfg = resolve_pipeline(request, configuration)
         index = _load_form_index(pipeline, cfg, object_type, name, form_name)
-        return {
-            "form_name": form_name,
-            "elements": index.list_elements(
-                kind=blank_to_none(kind),
-                visible=visible,
-                q=blank_to_none(q),
-                parent=blank_to_none(parent),
-            ),
-        }
+        return _with_drift_mark(
+            {
+                "form_name": form_name,
+                "elements": index.list_elements(
+                    kind=blank_to_none(kind),
+                    visible=visible,
+                    q=blank_to_none(q),
+                    parent=blank_to_none(parent),
+                ),
+            },
+            _form_export_newer_than_index(pipeline, cfg, object_type, name, form_name),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms/{form_name}/tables/{table_name}")
     def get_form_table(
@@ -1271,7 +1409,10 @@ def create_router() -> APIRouter:
                     f"{object_type}.{name} form={form_name} table={table_name}"
                 ),
             )
-        return table
+        return _with_drift_mark(
+            dict(table),
+            _form_export_newer_than_index(pipeline, cfg, object_type, name, form_name),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms/{form_name}/attributes/{attribute_name}")
     def get_form_attribute(
@@ -1293,7 +1434,10 @@ def create_router() -> APIRouter:
                     f"{object_type}.{name} form={form_name} attribute={attribute_name}"
                 ),
             )
-        return attribute
+        return _with_drift_mark(
+            dict(attribute),
+            _form_export_newer_than_index(pipeline, cfg, object_type, name, form_name),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms/{form_name}")
     def get_form(
@@ -1311,7 +1455,10 @@ def create_router() -> APIRouter:
             "form_name": form_name,
         }
         payload.update(index.overview())
-        return payload
+        return _with_drift_mark(
+            payload,
+            _form_export_newer_than_index(pipeline, cfg, object_type, name, form_name),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/forms")
     def list_forms(
@@ -1322,11 +1469,14 @@ def create_router() -> APIRouter:
     ) -> dict[str, Any]:
         pipeline, cfg = resolve_pipeline(request, configuration)
         detail = _require_object_detail(pipeline, cfg, object_type, name)
-        return {
-            "object_type": object_type,
-            "name": name,
-            "forms": object_form_names(object_type, name, _source_xml_from_detail(detail)),
-        }
+        return _with_drift_mark(
+            {
+                "object_type": object_type,
+                "name": name,
+                "forms": _require_object_forms(pipeline, cfg, object_type, name, detail),
+            },
+            _object_export_newer_than_index(pipeline, cfg, object_type, name, detail),
+        )
 
     @router.get("/objects/{object_type}/{name:path}/chunks/{chunk_index}")
     def get_object_chunk(
@@ -1387,12 +1537,16 @@ def create_router() -> APIRouter:
             detail["attributes"] = []
             detail["dimensions"] = []
             detail["resources"] = []
-        obj_row = detail.get("object")
-        source_xml = ""
-        if isinstance(obj_row, dict):
-            source_xml = str(obj_row.get("source_xml") or "")
-        detail["forms"] = object_form_names(object_type, name, source_xml)
-        return detail
+        forms = _object_forms_if_readable(pipeline, cfg, object_type, name, detail)
+        if forms is None:
+            detail.pop("forms", None)
+            detail["forms_unavailable"] = True
+        else:
+            detail["forms"] = forms
+        return _with_drift_mark(
+            detail,
+            _object_export_newer_than_index(pipeline, cfg, object_type, name, detail),
+        )
 
     @router.post("/query")
     def query_rag(body: QueryRequest, request: Request) -> dict[str, Any]:
