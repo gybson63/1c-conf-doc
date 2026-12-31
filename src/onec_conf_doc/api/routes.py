@@ -77,6 +77,7 @@ from onec_conf_doc.parser.form_parser import FormIndex, FormParseError
 from onec_conf_doc.rag.embeddings import create_embedding_provider
 from onec_conf_doc.rag.faiss_index import FaissIndex
 from onec_conf_doc.rag.pipeline import Pipeline
+from onec_conf_doc.storage.sqlite import StoredConfiguration
 
 logger = logging.getLogger("onec_conf_doc")
 
@@ -220,10 +221,10 @@ def _object_not_found(configuration_name: str, object_type: str, name: str) -> H
 
 def _require_object_detail(
     pipeline: Pipeline,
+    cfg: StoredConfiguration,
     object_type: str,
     name: str,
-) -> tuple[str, dict[str, Any]]:
-    cfg = pipeline.active_configuration
+) -> dict[str, Any]:
     detail = pipeline.indexer.get_object_detail(
         object_type,
         name,
@@ -231,7 +232,7 @@ def _require_object_detail(
     )
     if detail is None:
         raise _object_not_found(cfg.name, object_type, name)
-    return cfg.name, detail
+    return detail
 
 
 def _source_xml_from_detail(detail: dict[str, Any]) -> str:
@@ -241,24 +242,22 @@ def _source_xml_from_detail(detail: dict[str, Any]) -> str:
     return ""
 
 
-def _form_export_root(config: AppConfig, pipeline: Pipeline) -> Path:
-    stored = pipeline.active_configuration.export_path
+def _form_export_root(config: AppConfig, cfg: StoredConfiguration) -> Path:
     try:
-        return resolve_form_export_root(stored, fallback_source=config.source)
+        return resolve_form_export_root(cfg.export_path, fallback_source=config.source)
     except BoundExportRequired as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _load_form_index(
-    config: AppConfig,
     pipeline: Pipeline,
+    cfg: StoredConfiguration,
     object_type: str,
     name: str,
     form_name: str,
 ) -> FormIndex:
-    _require_object_detail(pipeline, object_type, name)
-    export_root = _form_export_root(config, pipeline)
-    cfg_name = pipeline.active_configuration.name
+    _require_object_detail(pipeline, cfg, object_type, name)
+    export_root = _form_export_root(pipeline.config, cfg)
     try:
         return load_managed_form(export_root, object_type, name, form_name)
     except FormParseError as exc:
@@ -268,7 +267,7 @@ def _load_form_index(
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=404,
-            detail=(f"Form not found: {cfg_name} / {object_type}.{name} form={form_name}"),
+            detail=(f"Form not found: {cfg.name} / {object_type}.{name} form={form_name}"),
         ) from exc
 
 
@@ -323,12 +322,14 @@ def create_router() -> APIRouter:
     def get_config_path(request: Request) -> Path | None:
         return getattr(request.app.state, "config_path", None)
 
-    def resolve_pipeline(request: Request, configuration: str | None) -> Pipeline:
+    def resolve_pipeline(
+        request: Request, configuration: str | None
+    ) -> tuple[Pipeline, StoredConfiguration]:
         pipeline = get_pipeline(request)
-        if configuration:
-            pipeline.config.configuration = configuration
-            pipeline._active_config = None
-        return pipeline
+        try:
+            return pipeline, pipeline.resolve_active_configuration(configuration)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/health")
     def health(request: Request) -> dict[str, Any]:
@@ -923,8 +924,7 @@ def create_router() -> APIRouter:
         configuration: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=500),
     ) -> list[dict[str, Any]]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         objects = pipeline.indexer.list_objects(
             config_id=cfg.id,
             object_type=object_type,
@@ -964,9 +964,10 @@ def create_router() -> APIRouter:
         configuration: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
     ) -> list[dict[str, Any]]:
-        pipeline = resolve_pipeline(request, configuration)
+        pipeline, cfg = resolve_pipeline(request, configuration)
         return pipeline.search_roles_by_object(
             object_name,
+            configuration=cfg,
             rights=rights,
             metadata_type=metadata_type,
             limit=limit,
@@ -974,9 +975,8 @@ def create_router() -> APIRouter:
 
     @router.post("/search")
     def search(body: SearchRequest, request: Request) -> list[dict[str, Any]]:
-        pipeline = resolve_pipeline(request, body.configuration)
-        cfg = pipeline.active_configuration
-        results = pipeline.search(body.query, top_k=body.top_k)
+        pipeline, cfg = resolve_pipeline(request, body.configuration)
+        results = pipeline.search(body.query, top_k=body.top_k, configuration=cfg)
         if body.object_type:
             results = [r for r in results if r.get("object_type") == body.object_type]
         if not body.full:
@@ -1013,8 +1013,7 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         fields_data = pipeline.indexer.get_object_fields(
             object_type,
             name,
@@ -1040,8 +1039,7 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         fields_data = pipeline.indexer.get_object_fields(
             object_type,
             name,
@@ -1062,8 +1060,7 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         fields_data = pipeline.indexer.get_object_fields(
             object_type,
             name,
@@ -1094,15 +1091,14 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        config = get_config(request)
-        index = _load_form_index(config, pipeline, object_type, name, form_name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        index = _load_form_index(pipeline, cfg, object_type, name, form_name)
         card = index.get_element(element_name)
         if card is None:
             raise HTTPException(
                 status_code=404,
                 detail=(
-                    f"Form element not found: {pipeline.active_configuration.name} / "
+                    f"Form element not found: {cfg.name} / "
                     f"{object_type}.{name} form={form_name} element={element_name}"
                 ),
             )
@@ -1120,9 +1116,8 @@ def create_router() -> APIRouter:
         parent: str | None = Query(default=None),
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        config = get_config(request)
-        index = _load_form_index(config, pipeline, object_type, name, form_name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        index = _load_form_index(pipeline, cfg, object_type, name, form_name)
         return {
             "form_name": form_name,
             "elements": index.list_elements(
@@ -1142,15 +1137,14 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        config = get_config(request)
-        index = _load_form_index(config, pipeline, object_type, name, form_name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        index = _load_form_index(pipeline, cfg, object_type, name, form_name)
         table = index.get_table(table_name)
         if table is None:
             raise HTTPException(
                 status_code=404,
                 detail=(
-                    f"Form table not found: {pipeline.active_configuration.name} / "
+                    f"Form table not found: {cfg.name} / "
                     f"{object_type}.{name} form={form_name} table={table_name}"
                 ),
             )
@@ -1165,15 +1159,14 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        config = get_config(request)
-        index = _load_form_index(config, pipeline, object_type, name, form_name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        index = _load_form_index(pipeline, cfg, object_type, name, form_name)
         attribute = index.get_attribute(attribute_name)
         if attribute is None:
             raise HTTPException(
                 status_code=404,
                 detail=(
-                    f"Form attribute not found: {pipeline.active_configuration.name} / "
+                    f"Form attribute not found: {cfg.name} / "
                     f"{object_type}.{name} form={form_name} attribute={attribute_name}"
                 ),
             )
@@ -1187,9 +1180,8 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        config = get_config(request)
-        index = _load_form_index(config, pipeline, object_type, name, form_name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        index = _load_form_index(pipeline, cfg, object_type, name, form_name)
         payload: dict[str, Any] = {
             "object_type": object_type,
             "name": name,
@@ -1205,8 +1197,8 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        _, detail = _require_object_detail(pipeline, object_type, name)
+        pipeline, cfg = resolve_pipeline(request, configuration)
+        detail = _require_object_detail(pipeline, cfg, object_type, name)
         return {
             "object_type": object_type,
             "name": name,
@@ -1221,8 +1213,7 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         text = pipeline.indexer.get_chunk_text(
             object_type,
             name,
@@ -1251,8 +1242,7 @@ def create_router() -> APIRouter:
         request: Request,
         configuration: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, configuration)
-        cfg = pipeline.active_configuration
+        pipeline, cfg = resolve_pipeline(request, configuration)
         detail = pipeline.indexer.get_object_detail(
             object_type,
             name,
@@ -1283,13 +1273,13 @@ def create_router() -> APIRouter:
 
     @router.post("/query")
     def query_rag(body: QueryRequest, request: Request) -> dict[str, Any]:
-        pipeline = resolve_pipeline(request, body.configuration)
+        pipeline, cfg = resolve_pipeline(request, body.configuration)
         if pipeline.config.llm.provider == "none":
             raise HTTPException(
                 status_code=503,
                 detail="LLM provider is disabled. Set llm.provider in config.yaml.",
             )
-        return pipeline.query_rag(body.question, top_k=body.top_k)
+        return pipeline.query_rag(body.question, top_k=body.top_k, configuration=cfg)
 
     @router.get("/settings/embeddings")
     def get_embeddings_settings(
